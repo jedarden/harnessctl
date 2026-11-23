@@ -55,6 +55,18 @@ Production signatures use RSA/SHA-256 through a non-exportable OpenBao Transit
 key. Only the signer container receives the projected OpenBao token. The
 repository contains the public key, never private signing material.
 
+## Subscription usage reads
+
+Automatic agent selection reads the Claude Code OAuth access token from the
+user's own credentials file only to call the Claude usage endpoint. The token
+is validated against a header-safe character set and passed to curl as a stdin
+configuration line, so it never appears in argv, the process table, output, or
+the quota cache. harnessctl does not refresh or modify the credentials file;
+an expired token simply leaves Claude usage unknown. Codex usage is requested
+from Codex's own `codex app-server`, so harnessctl never reads the Codex token.
+The quota cache (`~/.cache/harnessctl/quota`, mode 600) holds only usage
+documents. `START_SH_QUOTA=off` disables every usage read.
+
 ## Key rotation
 
 Rotation is a two-release transition:

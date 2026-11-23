@@ -49,10 +49,19 @@ fingerprint.
 Run from the project you want the agent to open:
 
 ```bash
+start
 start claude
 start codex
 start codex -C ~/projects/example
 ```
+
+Plain `start` reads the Claude and Codex subscription usage and launches the
+agent with more usable headroom, accounting for when each limit resets. It
+prints one line explaining the choice. Naming an agent always launches that
+agent, with a warning if its subscription is exhausted. If both are exhausted,
+`start` names the earliest reset; `start --wait` sleeps until then and
+launches. `start quota` shows the live reading and the choice without
+launching. See [Subscription quota](docs/reference.md#subscription-quota-and-automatic-selection).
 
 Resume an exact session ID:
 
@@ -89,6 +98,7 @@ These commands do not launch an agent:
 
 ```bash
 start status
+start quota
 start doctor --offline
 start doctor
 start update
@@ -98,7 +108,8 @@ start update
 permission/update policies, execution context, paths, installed agents, and a
 host-wide inventory of running Claude and Codex processes. It also reports
 whether CPU and memory headroom permit one more agent. Ordinary launches check
-that headroom; `--force-capacity` overrides a failed check once.
+that headroom; `--force-capacity` overrides a failed check once. Its quota line
+uses only readings already on disk; `start quota` asks both providers live.
 `doctor --offline` validates the host without checking the release service;
 plain `doctor` additionally verifies the reachable signed manifest. Use
 `--json` with either command for a stable automation interface.

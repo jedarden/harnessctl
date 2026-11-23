@@ -14,7 +14,10 @@ for operator compatibility.
    verify its manifest hash and embedded version, check Bash syntax, replace it
    atomically, and re-exec with the original arguments.
 4. Enter the caller/configured/CLI-selected working directory.
-5. Resolve the selected agent, inventory live agents across the host, and check
+5. Resolve the selected agent. With none named (and not resuming), read Claude
+   and Codex subscription usage in parallel, assess each window relative to its
+   reset, and choose the agent with more headroom; an unknown reading falls
+   back to the prompt or Claude default. Then inventory live agents across the host, and check
    effective CPU and memory headroom for one more launch. Existing CCDash hook
    records may add session IDs, but process liveness determines the count.
 6. Apply the agent update policy and build its argv without shell evaluation.
@@ -24,6 +27,7 @@ for operator compatibility.
 
 `start update` stops after step 3. `start status` and `start doctor` do not run
 the update or agent-update paths; offline doctor also skips release metadata.
+`start quota` runs only the live usage read from step 5 and reports the decision.
 
 ## Source and generated files
 
@@ -77,7 +81,9 @@ The selected working directory is one invariant across launch contexts:
 
 `start status --json` returns `harnessctl-status-v1` without network access or
 mutation. It describes resolved policy and local availability, not remote
-release freshness.
+release freshness. Its additive `quota` field is the `harnessctl-quota-v1`
+object built from cached readings only; `start quota --json` returns the same
+object from a live read.
 
 `start doctor --json` returns one object with schema
 `harnessctl-doctor-v1`, launcher version, aggregate readiness, warning/failure

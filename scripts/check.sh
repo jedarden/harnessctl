@@ -2,6 +2,9 @@
 set -Eeuo pipefail
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 cd "$ROOT"
+# Fixtures set HOME; these would otherwise point the launcher at the caller's
+# real agent state (quota caches, credentials, session logs).
+unset XDG_CACHE_HOME XDG_CONFIG_HOME XDG_STATE_HOME CLAUDE_CONFIG_DIR CODEX_HOME
 export TMPDIR="$(cd /home/coding/scratch 2>/dev/null && pwd -P || printf '%s' "${TMPDIR:-/tmp}")"
 for path in start.sh install.sh scripts/*.sh tests/*.sh; do
     bash -n "$path"
@@ -16,6 +19,7 @@ bash tests/doctor-test.sh
 bash tests/install-update-test.sh
 bash tests/configuration-test.sh
 bash tests/capacity-test.sh
+bash tests/quota-test.sh
 bash tests/release-test.sh
 if [[ -n "${BOOTSTRAP_SOURCE:-}" ]]; then
     bash tests/bootstrap-adoption-test.sh

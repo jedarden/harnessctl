@@ -323,7 +323,7 @@ assert_contains 'Herdr did not provide HERDR_RESUME_ID' "$output" \
 
 echo 'Checking invalid agent arguments...'
 run_invalid unknown-agent nope --no-update
-assert_contains "Error: unknown agent 'nope' (expected claude or codex)" \
+assert_contains "Error: unknown agent 'nope' (expected claude, codex, or auto)" \
     "$CASE_OUTPUT" 'unknown positional agent was accepted'
 assert_file_not_exists "$FAKE_TMUX_LOG" \
     'unknown positional agent reached tmux'
@@ -335,7 +335,7 @@ assert_file_not_exists "$FAKE_AGENT_LOG" \
     'duplicate positional agents reached an agent'
 
 run_invalid unsupported-flag --agent llama --no-update
-assert_contains "Error: unsupported --agent 'llama' (expected claude or codex)" \
+assert_contains "Error: unsupported --agent 'llama' (expected claude, codex, or auto)" \
     "$CASE_OUTPUT" 'unsupported --agent value was accepted'
 assert_file_not_exists "$FAKE_TMUX_LOG" \
     'unsupported --agent value reached tmux'
@@ -362,7 +362,7 @@ for value in '' --no-update --; do
 done
 
 run_invalid json-without-doctor --json
-assert_contains 'Error: --json is only valid with start doctor or start status' \
+assert_contains 'Error: --json is only valid with start doctor, start status, or start quota' \
     "$CASE_OUTPUT" '--json was accepted without doctor'
 
 run_invalid missing-workdir claude --workdir

@@ -17,7 +17,7 @@
 # Releases are signed by OpenBao Transit and distributed through the read-only
 # GitHub mirror. Install a deployed copy with install.sh; update it with
 # `start update`. Bootstrap's launcher is a compatibility snapshot.
-START_SH_VERSION="1.7.1"
+START_SH_VERSION="1.8.0"
 REPO_URL="https://raw.githubusercontent.com/jedarden/harnessctl/main"
 ARTIFACT_MANIFEST_FILE="artifact-manifest.txt"
 ARTIFACT_SIGNATURE_FILE="artifact-manifest.sig"
@@ -100,22 +100,45 @@ START_SH_CLAUDE_EFFORT="${START_SH_CLAUDE_EFFORT-high}"
 START_SH_CODEX_MODEL="${START_SH_CODEX_MODEL-gpt-6.1-sol}"
 START_SH_CODEX_EFFORT="${START_SH_CODEX_EFFORT-high}"
 
+# Automatic agent selection from subscription quota. See "Subscription quota
+# and automatic agent selection" below for the scoring rules.
+START_SH_AGENT_SELECTION="${START_SH_AGENT_SELECTION:-auto}"
+START_SH_QUOTA="${START_SH_QUOTA:-on}"
+START_SH_QUOTA_EXHAUSTED_PERCENT="${START_SH_QUOTA_EXHAUSTED_PERCENT:-95}"
+START_SH_QUOTA_RESET_GRACE_MINUTES="${START_SH_QUOTA_RESET_GRACE_MINUTES:-30}"
+START_SH_QUOTA_TIMEOUT_SECONDS="${START_SH_QUOTA_TIMEOUT_SECONDS:-5}"
+START_SH_QUOTA_CACHE_SECONDS="${START_SH_QUOTA_CACHE_SECONDS:-90}"
+START_SH_QUOTA_COUNT_CREDITS="${START_SH_QUOTA_COUNT_CREDITS:-false}"
+START_SH_AUTO_PREFER="${START_SH_AUTO_PREFER:-claude}"
+START_SH_AUTO_MARGIN="${START_SH_AUTO_MARGIN:-5}"
+START_SH_CLAUDE_USAGE_URL="${START_SH_CLAUDE_USAGE_URL:-https://api.anthropic.com/api/oauth/usage}"
+START_SH_CLAUDE_CREDENTIALS="${START_SH_CLAUDE_CREDENTIALS:-${CLAUDE_CONFIG_DIR:-$HOME/.claude}/.credentials.json}"
+START_SH_CLAUDE_USAGE_CACHE="${START_SH_CLAUDE_USAGE_CACHE:-$HOME/.cache/claude-usage/usage.json}"
+START_SH_CODEX_HOME="${START_SH_CODEX_HOME:-${CODEX_HOME:-$HOME/.codex}}"
+QUOTA_CACHE_DIR="${START_SH_QUOTA_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/harnessctl/quota}"
+
 usage() {
     cat <<'USAGE'
-Usage: start [claude|codex] [--agent claude|codex] [--resume <session|last>] [-C <directory>] [--no-update] [--no-agent-update] [--force-capacity] [-- ARGS...]
+Usage: start [claude|codex|auto] [--agent claude|codex|auto] [--resume <session|last>] [-C <directory>] [--no-update] [--no-agent-update] [--force-capacity] [--wait] [-- ARGS...]
        start [claude|codex] resume <session|last> [OPTIONS] [-- ARGS...]
        start update
        start doctor [--json] [--offline]
        start status [--json]
+       start quota [--json]
        start --version | --help
 
   claude | codex   Coding agent to launch, e.g. `start codex`. Equivalent to
                    --agent <name>; giving both with different values is an error.
-  --agent <name>   Coding agent to launch: claude (default) or codex.
+  auto             Choose the agent from subscription quota (the default when
+                   no agent is named): reads Claude and Codex usage, accounts
+                   for each window's reset time, and launches the one with more
+                   headroom. A named agent is never overridden; it only warns
+                   when that subscription is exhausted.
+  --agent <name>   Coding agent to launch: claude, codex, or auto.
                    Also settable via the START_SH_AGENT environment variable.
-                   If none of these is given and stdin is a TTY, start prompts;
-                   with no TTY it defaults to claude so that scripted or
-                   piped invocations never block on the prompt.
+                   When usage cannot be read (or START_SH_AGENT_SELECTION=prompt)
+                   start prompts on a TTY and otherwise defaults to claude, so
+                   scripted or piped invocations never block on the prompt.
   resume <id>, --resume <id>
                    Resume the named session. Use `last` in a Herdr pane when
                    HERDR_RESUME_ID (and optionally HERDR_RESUME_AGENT) is set.
@@ -127,15 +150,19 @@ Usage: start [claude|codex] [--agent claude|codex] [--resume <session|last>] [-C
   --no-agent-update
                    Use the installed agent without installing or updating it.
   --force-capacity Launch despite an unavailable or failed capacity check.
+  --wait           In auto mode, when every agent is exhausted, sleep until the
+                   earliest quota reset and launch then instead of exiting 75.
   -- ARGS...       Pass the remaining arguments unchanged to the selected agent.
   update           Update only the launcher; do not launch or update an agent.
   doctor           Check the launcher, dependencies, configuration, agents,
                    PATH installation, and signed update source without making
                    changes. Warnings do not make the command fail.
-  status           Show resolved policy, context, paths, agent inventory, and capacity
-                   without update checks or other changes.
+  status           Show resolved policy, context, paths, agent inventory, capacity,
+                   and cached quota without update checks, network, or other changes.
+  quota            Read live Claude and Codex usage and show which agent auto
+                   mode would launch, without launching it.
   --offline        With doctor, skip the signed update-source network check.
-  --json           Emit doctor or status as one JSON object.
+  --json           Emit doctor, status, or quota as one JSON object.
   --version, -v    Print the start version and exit.
   --help, -h       Show this help and exit.
 USAGE
@@ -151,6 +178,8 @@ FORCE_CAPACITY=false
 UPDATE_ONLY=false
 DOCTOR_ONLY=false
 STATUS_ONLY=false
+QUOTA_ONLY=false
+QUOTA_WAIT=false
 DOCTOR_JSON=false
 DOCTOR_OFFLINE=false
 AGENT=""
@@ -182,7 +211,7 @@ while [[ $# -gt 0 ]]; do
             shift
             ;;
         update)
-            if $UPDATE_ONLY || $DOCTOR_ONLY || $STATUS_ONLY; then
+            if $UPDATE_ONLY || $DOCTOR_ONLY || $STATUS_ONLY || $QUOTA_ONLY; then
                 echo "Error: only one command may be given" >&2
                 exit 2
             fi
@@ -190,7 +219,7 @@ while [[ $# -gt 0 ]]; do
             shift
             ;;
         doctor)
-            if $UPDATE_ONLY || $DOCTOR_ONLY || $STATUS_ONLY; then
+            if $UPDATE_ONLY || $DOCTOR_ONLY || $STATUS_ONLY || $QUOTA_ONLY; then
                 echo "Error: only one command may be given" >&2
                 exit 2
             fi
@@ -198,11 +227,23 @@ while [[ $# -gt 0 ]]; do
             shift
             ;;
         status)
-            if $UPDATE_ONLY || $DOCTOR_ONLY || $STATUS_ONLY; then
+            if $UPDATE_ONLY || $DOCTOR_ONLY || $STATUS_ONLY || $QUOTA_ONLY; then
                 echo "Error: only one command may be given" >&2
                 exit 2
             fi
             STATUS_ONLY=true
+            shift
+            ;;
+        quota)
+            if $UPDATE_ONLY || $DOCTOR_ONLY || $STATUS_ONLY || $QUOTA_ONLY; then
+                echo "Error: only one command may be given" >&2
+                exit 2
+            fi
+            QUOTA_ONLY=true
+            shift
+            ;;
+        --wait)
+            QUOTA_WAIT=true
             shift
             ;;
         --json)
@@ -215,7 +256,7 @@ while [[ $# -gt 0 ]]; do
             ;;
         --agent)
             if [[ -z "${2:-}" ]]; then
-                echo "Error: --agent requires a value (claude or codex)" >&2
+                echo "Error: --agent requires a value (claude, codex, or auto)" >&2
                 exit 1
             fi
             AGENT="$2"
@@ -262,7 +303,7 @@ while [[ $# -gt 0 ]]; do
             AGENT_EXTRA_ARGS=("$@")
             break
             ;;
-        claude|codex)
+        claude|codex|auto)
             if [[ -n "$POSITIONAL_AGENT" ]]; then
                 echo "Error: agent given twice: $POSITIONAL_AGENT and $1" >&2
                 exit 1
@@ -276,7 +317,7 @@ while [[ $# -gt 0 ]]; do
             exit 1
             ;;
         *)
-            echo "Error: unknown agent '$1' (expected claude or codex)" >&2
+            echo "Error: unknown agent '$1' (expected claude, codex, or auto)" >&2
             usage >&2
             exit 1
             ;;
@@ -295,16 +336,24 @@ if $STATUS_ONLY && { [[ -n "$AGENT$POSITIONAL_AGENT$RESUME_SESSION$CLI_WORKDIR" 
     echo "Error: start status cannot be combined with an agent, resume session, workdir, or agent arguments" >&2
     exit 2
 fi
-if $DOCTOR_JSON && ! $DOCTOR_ONLY && ! $STATUS_ONLY; then
-    echo "Error: --json is only valid with start doctor or start status" >&2
+if $QUOTA_ONLY && { [[ -n "$AGENT$POSITIONAL_AGENT$RESUME_SESSION$CLI_WORKDIR" ]] || [[ ${#AGENT_EXTRA_ARGS[@]} -gt 0 ]]; }; then
+    echo "Error: start quota cannot be combined with an agent, resume session, workdir, or agent arguments" >&2
+    exit 2
+fi
+if $DOCTOR_JSON && ! $DOCTOR_ONLY && ! $STATUS_ONLY && ! $QUOTA_ONLY; then
+    echo "Error: --json is only valid with start doctor, start status, or start quota" >&2
     exit 2
 fi
 if $DOCTOR_OFFLINE && ! $DOCTOR_ONLY; then
     echo "Error: --offline is only valid with start doctor" >&2
     exit 2
 fi
-if $FORCE_CAPACITY && { $UPDATE_ONLY || $DOCTOR_ONLY || $STATUS_ONLY; }; then
+if $FORCE_CAPACITY && { $UPDATE_ONLY || $DOCTOR_ONLY || $STATUS_ONLY || $QUOTA_ONLY; }; then
     echo "Error: --force-capacity is only valid when launching an agent" >&2
+    exit 2
+fi
+if $QUOTA_WAIT && { $UPDATE_ONLY || $DOCTOR_ONLY || $STATUS_ONLY || $QUOTA_ONLY; }; then
+    echo "Error: --wait is only valid when launching an agent" >&2
     exit 2
 fi
 
@@ -314,6 +363,10 @@ if [[ -n "$POSITIONAL_AGENT" ]]; then
         exit 1
     fi
     AGENT="$POSITIONAL_AGENT"
+fi
+if [[ "$AGENT" == auto && -n "$RESUME_SESSION" ]]; then
+    echo "Error: a resumed session belongs to one agent; name claude or codex instead of auto" >&2
+    exit 2
 fi
 
 # Resolve symlinks so the script behaves identically whether it runs as
@@ -791,6 +844,404 @@ print_capacity_json() {
         "$CAPACITY_READY" "$CAPACITY_REASON" "$CAPACITY_CPU_MILLICORES" "$CAPACITY_CPU_LOAD_MILLICORES" "$CAPACITY_MEMORY_AVAILABLE_BYTES"
 }
 
+# ---------------------------------------------------------------------------
+# Subscription quota and automatic agent selection
+# ---------------------------------------------------------------------------
+# Claude and Codex subscriptions are metered in rolling windows (a 5-hour
+# session window and/or a weekly window), each with its own reset time. When no
+# agent is named, start reads both and launches the one with more usable
+# headroom. Every number is taken relative to its reset:
+#
+#   * A reading taken before its window's reset time has since passed counts
+#     as 0% used: a cached "100%" from before a reset must not block launch.
+#   * score = remaining% - (share of the window still to run)%. Positive means
+#     quota that would expire unused at the reset; the provider's score is its
+#     tightest applicable window.
+#   * A window at or above START_SH_QUOTA_EXHAUSTED_PERCENT is exhausted unless
+#     it resets within START_SH_QUOTA_RESET_GRACE_MINUTES.
+#
+# Sources never put a credential in argv or output. Claude's OAuth token goes
+# from the credentials file to curl as a stdin config line; Codex is asked
+# through its own `codex app-server` (account/rateLimits/read), so its token
+# never leaves Codex. Passive mode (status, explicit-agent warnings) reads only
+# caches and Codex session logs and spawns nothing.
+
+QUOTA_PROVIDERS=(claude codex)
+QUOTA_DECISION=""
+QUOTA_CHOICE=""
+QUOTA_REASON=""
+
+quota_mtime() {
+    local value
+    value=$(stat -c %Y "$1" 2>/dev/null) || value=0
+    [[ "$value" =~ ^[0-9]+$ ]] || value=0
+    printf '%s' "$value"
+}
+
+# Write stdin to a cache file atomically, mode 600.
+quota_store() {
+    local target=$1 tmp
+    mkdir -p "${target%/*}" 2>/dev/null || return 1
+    tmp=$(mktemp "${target}.XXXXXX" 2>/dev/null) || return 1
+    chmod 600 "$tmp" 2>/dev/null
+    if cat > "$tmp" && [[ -s "$tmp" ]] && mv -f "$tmp" "$target"; then
+        return 0
+    fi
+    rm -f "$tmp"
+    return 1
+}
+
+quota_claude_usage_shape='type == "object" and ((.limits | type) == "array" or (.five_hour | type) == "object" or (.seven_day | type) == "object")'
+
+# Live Claude usage. The token is validated and turned into a curl config line
+# inside jq, so it is never held in a shell variable, argv, or the transcript.
+quota_claude_live() {
+    local out=$1 creds=$START_SH_CLAUDE_CREDENTIALS result now
+    command -v curl >/dev/null 2>&1 || return 1
+    [[ -r "$creds" ]] || return 1
+    now=$(date +%s)
+    jq -e --argjson now_ms "$((now * 1000))" '
+        (.claudeAiOauth // {}) | (.accessToken | type) == "string"
+        and (.accessToken | test("^[A-Za-z0-9._~+/=-]+$"))
+        and ((.expiresAt // 0) > $now_ms + 60000)' "$creds" >/dev/null 2>&1 || return 1
+    result=$(jq -r '"header = \"Authorization: Bearer \(.claudeAiOauth.accessToken)\""' "$creds" 2>/dev/null |
+        curl -sf --max-time "$START_SH_QUOTA_TIMEOUT_SECONDS" -K - \
+            -H 'anthropic-beta: oauth-2025-04-20' -H "User-Agent: harnessctl/$START_SH_VERSION" \
+            "$START_SH_CLAUDE_USAGE_URL" 2>/dev/null) || return 1
+    jq -e "$quota_claude_usage_shape" <<< "$result" >/dev/null 2>&1 || return 1
+    jq -c --argjson t "$now" '{source: "live", fetched_at: $t, data: .}' <<< "$result" > "$out" 2>/dev/null
+}
+
+# The usage-statusline keeps its own copy of the same document.
+quota_claude_statusline() {
+    local out=$1 file=$START_SH_CLAUDE_USAGE_CACHE
+    [[ -r "$file" ]] || return 1
+    jq -ce --argjson t "$(quota_mtime "$file")" \
+        "select($quota_claude_usage_shape) | {source: \"statusline-cache\", fetched_at: \$t, data: .}" \
+        "$file" > "$out" 2>/dev/null
+}
+
+quota_codex_normalize='def win: if type == "object" and (.usedPercent | type) == "number"
+        then {used_percent: .usedPercent, window_minutes: .windowDurationMins, resets_at: .resetsAt} else null end;
+    {primary: (.primary | win), secondary: (.secondary | win),
+     credits: {has_credits: (.credits.hasCredits // false), unlimited: (.credits.unlimited // false)},
+     plan_type: .planType}'
+
+# Live Codex usage from Codex's own app-server. stdin is closed before the
+# process is killed so the npm wrapper's native child exits with it.
+quota_codex_live() {
+    local out=$1 codex_home=$START_SH_CODEX_HOME line="" response="" pid fd_in fd_out end now
+    command -v codex >/dev/null 2>&1 || return 1
+    [[ -r "$codex_home/auth.json" ]] || return 1
+    cd "$HOME" 2>/dev/null || return 1
+    coproc QUOTA_CODEX { exec codex app-server 2>/dev/null; }
+    pid=$QUOTA_CODEX_PID
+    fd_in=${QUOTA_CODEX[1]}
+    fd_out=${QUOTA_CODEX[0]}
+    printf '%s\n' \
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"clientInfo\":{\"name\":\"harnessctl\",\"version\":\"$START_SH_VERSION\"}}}" \
+        '{"jsonrpc":"2.0","method":"initialized"}' \
+        '{"jsonrpc":"2.0","id":2,"method":"account/rateLimits/read"}' >&"$fd_in" 2>/dev/null
+    end=$((SECONDS + START_SH_QUOTA_TIMEOUT_SECONDS))
+    while (( SECONDS < end )) && IFS= read -r -t "$((end - SECONDS))" line <&"$fd_out"; do
+        [[ "$line" == *'"id":2'* ]] || continue
+        response=$line
+        break
+    done
+    exec {fd_in}>&-
+    for _ in 1 2 3 4 5; do
+        kill -0 "$pid" 2>/dev/null || break
+        sleep 0.1
+    done
+    kill "$pid" 2>/dev/null
+    wait "$pid" 2>/dev/null
+    [[ -n "$response" ]] || return 1
+    now=$(date +%s)
+    jq -ce --argjson t "$now" "
+        select(.id == 2) | .result.rateLimits | select(type == \"object\")
+        | ($quota_codex_normalize) | select(.primary != null or .secondary != null)
+        | {source: \"live\", fetched_at: \$t, data: .}" <<< "$response" > "$out" 2>/dev/null
+}
+
+# Newest rate-limit snapshot Codex itself wrote into a session log on this host.
+quota_codex_session() {
+    local out=$1 root=$START_SH_CODEX_HOME/sessions day dir file line
+    local -a files
+    [[ -d "$root" ]] || return 1
+    for day in 0 1 2 3 4 5 6 7 8; do
+        dir="$root/$(date -d "-$day day" +%Y/%m/%d 2>/dev/null)"
+        [[ -d "$dir" ]] || continue
+        mapfile -t files < <(ls -t "$dir"/rollout-*.jsonl 2>/dev/null | head -n 20)
+        for file in "${files[@]}"; do
+            line=$(tac "$file" 2>/dev/null | grep -m1 '"rate_limits":{') || continue
+            jq -ce '
+                def win: if type == "object" and (.used_percent | type) == "number"
+                    then {used_percent, window_minutes, resets_at} else null end;
+                (.timestamp | sub("\\.[0-9]+"; "") | fromdateiso8601) as $t
+                | [.. | objects | select(has("rate_limits")) | .rate_limits | select(type == "object")][0]
+                | {primary: (.primary | win), secondary: (.secondary | win),
+                   credits: {has_credits: (.credits.has_credits // false), unlimited: (.credits.unlimited // false)},
+                   plan_type}
+                | select(.primary != null or .secondary != null)
+                | {source: "codex-session-log", fetched_at: $t, data: .}' <<< "$line" > "$out" 2>/dev/null && return 0
+        done
+    done
+    return 1
+}
+
+# quota_load PROVIDER MODE OUT: MODE is live or passive. A reading younger than
+# START_SH_QUOTA_CACHE_SECONDS is reused; otherwise live mode asks the provider
+# and falls back to the newest stale reading when that fails.
+quota_load() {
+    local provider=$1 mode=$2 out=$3 cache candidate now best="" best_time=-1 t
+    cache=$QUOTA_CACHE_DIR/$provider.json
+    now=$(date +%s)
+    candidate=$(mktemp "${TMPDIR:-/tmp}/harnessctl-quota.XXXXXX") || return 1
+    for source in cache passive-cache live fallback; do
+        case "$source" in
+            cache)
+                [[ -s "$cache" ]] && cp "$cache" "$candidate" 2>/dev/null || continue
+                ;;
+            passive-cache)
+                if [[ "$provider" == claude ]]; then
+                    quota_claude_statusline "$candidate" || continue
+                else
+                    quota_codex_session "$candidate" || continue
+                fi
+                ;;
+            live)
+                [[ "$mode" == live ]] || break
+                if quota_"$provider"_live "$candidate"; then
+                    quota_store "$cache" < "$candidate"
+                    cat "$candidate" > "$out"
+                    rm -f "$candidate"
+                    return 0
+                fi
+                continue
+                ;;
+            fallback) break ;;
+        esac
+        t=$(jq -r '.fetched_at // -1' "$candidate" 2>/dev/null) || continue
+        [[ "$t" =~ ^[0-9]+$ ]] || continue
+        if (( t > best_time )); then
+            best_time=$t
+            [[ -n "$best" ]] || best=$(mktemp "${TMPDIR:-/tmp}/harnessctl-quota.XXXXXX")
+            cp "$candidate" "$best"
+        fi
+        # A fresh reading ends the search before any network or process work.
+        if (( now - best_time < START_SH_QUOTA_CACHE_SECONDS )); then
+            break
+        fi
+    done
+    rm -f "$candidate"
+    [[ -n "$best" ]] || return 1
+    cat "$best" > "$out"
+    rm -f "$best"
+}
+
+quota_evaluate_program='
+def iso: try (sub("\\.[0-9]+"; "") | sub("\\+00:00$"; "Z") | fromdateiso8601) catch null;
+def num: if type == "number" then . else null end;
+def claude_windows($model):
+  .data as $d | ($model | ascii_downcase) as $m
+  | if ($d.limits | type) == "array" and ($d.limits | length) > 0 then
+      [ $d.limits[] | select(type == "object" and (.percent | type) == "number")
+        | select(.scope == null
+                 or ((.scope.model.display_name? // null) as $n
+                     | ($n | type) == "string" and $m != "" and ($m | contains($n | ascii_downcase))))
+        | {name: (if .scope == null then (.group // .kind) else "\(.group // "weekly") \(.scope.model.display_name)" end),
+           used: .percent,
+           resets_at: (if (.resets_at | type) == "string" then (.resets_at | iso) else null end),
+           window: (if (.group // "") == "session" or ((.kind // "") | startswith("session")) then 18000 else 604800 end)} ]
+    else
+      [ (["5h", "five_hour", 18000, ""], ["weekly", "seven_day", 604800, ""],
+         ["weekly Opus", "seven_day_opus", 604800, "opus"], ["weekly Sonnet", "seven_day_sonnet", 604800, "sonnet"]) as [$name, $key, $w, $scope]
+        | $d[$key] | select(type == "object" and (.utilization | type) == "number")
+        | select($scope == "" or ($m != "" and ($m | contains($scope))))
+        | {name: $name, used: .utilization,
+           resets_at: (if (.resets_at | type) == "string" then (.resets_at | iso) else null end),
+           window: $w} ]
+    end;
+def codex_windows:
+  [ .data.primary, .data.secondary | select(type == "object" and (.used_percent | type) == "number")
+    | ((.window_minutes | num) // 10080) as $minutes
+    | {name: (if $minutes >= 10080 then "weekly" elif $minutes % 60 == 0 then "\($minutes / 60 | floor)h" else "\($minutes)m" end),
+       used: .used_percent, resets_at: (.resets_at | num), window: ($minutes * 60)} ];
+def assess($now):
+  map( (if .resets_at == null then null else .resets_at - $now end) as $left
+       | ($left != null and $left <= 0) as $passed
+       | (if $passed then 0 else .used end) as $used
+       | (if $left == null then 1
+          elif $passed then (1 - ((($now - .resets_at) % .window) / .window))
+          else ([$left / .window, 1] | min) end) as $share
+       | {name, used_percent: $used, reported_percent: .used, reset_passed: $passed,
+          resets_at: (if $passed then null else .resets_at end),
+          seconds_to_reset: (if $left == null or $passed then null else $left end),
+          score: (((100 - $used) - 100 * $share) * 10 | round / 10),
+          exhausted: ($used >= $threshold and ($left == null or $passed or $left > $grace))} );
+def provider($name; $doc; $wins):
+  ($wins | assess($now)) as $w
+  | ($doc.data.credits // {}) as $credits
+  | ($count_credits and (($credits.has_credits // false) or ($credits.unlimited // false))) as $paid
+  | ([$w[] | select(.exhausted)]) as $ex
+  | { installed: $installed[$name],
+      source: ($doc.source // null),
+      age_seconds: (if $doc.fetched_at == null then null else $now - $doc.fetched_at end),
+      windows: $w,
+      state: (if ($w | length) == 0 then "unknown" elif ($ex | length) > 0 and ($paid | not) then "exhausted" else "available" end),
+      credits: $paid,
+      score: (if ($w | length) == 0 then null else ([$w[].score] | min) end),
+      binding: (if ($w | length) == 0 then null else ($w | min_by(.score) | .name) end),
+      available_at: (if ($ex | length) == 0 then null else ([$ex[].resets_at // empty] | if length == 0 then null else max end) end) };
+($claude[0] // {}) as $c | ($codex[0] // {}) as $x
+| { claude: provider("claude"; $c; ($c | claude_windows($model))),
+    codex: provider("codex"; $x; ($x | codex_windows)) } as $p
+| ($only | if . == "" then ["claude", "codex"] else [.] end) as $names
+| [ $names[] as $n | $p[$n] + {agent: $n} | select(.installed) ] as $ready
+| ([ $ready[] | select(.state == "available") ] | sort_by(-.score)) as $available
+| ([ $ready[] | select(.state == "unknown") ]) as $unknown
+| (if ($available | length) > 0 then
+     ($available[0]) as $best
+     | ([ $available[] | select(.agent == $prefer) ][0] // null) as $preferred
+     | if $preferred != null and ($best.score - $preferred.score) <= $margin
+       then {choice: $prefer, reason: (if $best.agent == $prefer or ($available | length) == 1 then "headroom" else "preference-within-margin" end)}
+       else {choice: $best.agent, reason: "headroom"} end
+     | if ($available | length) == 1 and ([ $ready[] | select(.state == "exhausted") ] | length) > 0
+       then .reason = "other-exhausted" else . end
+   elif ([ $ready[] | select(.state == "exhausted") ] | length) > 0 and ($unknown | length) > 0 then
+     {choice: (([ $unknown[] | select(.agent == $prefer) ][0] // $unknown[0]).agent), reason: "other-exhausted"}
+   elif ($unknown | length) > 0 or ($ready | length) == 0 then
+     {choice: null, reason: "quota-unavailable"}
+   else
+     {choice: null, reason: "all-exhausted",
+      available_at: ([ $ready[].available_at // empty ] | if length == 0 then null else min end)}
+   end) as $decision
+| $decision + {schema: "harnessctl-quota-v1", now: $now, providers: $p}
+'
+
+quota_format_program='
+def dur: if . == null then "?" else (. | floor) as $s
+  | if $s >= 86400 then "\($s / 86400 | floor)d \(($s % 86400) / 3600 | floor)h"
+    elif $s >= 3600 then "\($s / 3600 | floor)h \(($s % 3600) / 60 | floor)m"
+    else "\([($s / 60 | floor), 1] | max)m" end end;
+def signed: if . == null then "?" elif . >= 0 then "+\(.)" else "\(.)" end;
+def window: "\(.name) \(.used_percent | round)%"
+  + (if .reset_passed then " (reset since reading)" elif .seconds_to_reset != null then ", resets in \(.seconds_to_reset | dur)" else "" end);
+def describe($n): .providers[$n] as $p
+  | if $p.installed | not then "\($n) not installed"
+    elif $p.state == "unknown" then "\($n) usage unknown"
+    else "\($n) " + ([$p.windows | sort_by(.score)[] | window] | join("; "))
+         + " [\($p.state)\(if $p.state == "available" then " " + ($p.score | signed) else "" end)"
+         + (if $p.source != "live" and $p.age_seconds != null then ", \($p.source) \($p.age_seconds | dur) old" else "" end)
+         + (if $p.credits then ", credits" else "" end) + "]"
+    end;
+. as $d | [ "claude", "codex" | select($only == "" or . == $only) | . as $n | $d | describe($n) ] | join(" · ")
+'
+
+# quota_decide MODE [ONLY]: probe (in parallel) and decide. Sets QUOTA_DECISION
+# (JSON), QUOTA_CHOICE (agent or empty), and QUOTA_REASON. Returns 1 when the
+# quota policy is off or jq is unavailable.
+quota_decide() {
+    local mode=$1 only=${2:-} work provider claude_installed=false codex_installed=false threshold
+    QUOTA_DECISION=""; QUOTA_CHOICE=""; QUOTA_REASON=quota-unavailable
+    [[ "$START_SH_QUOTA" == on ]] || { QUOTA_REASON=disabled; return 1; }
+    command -v jq >/dev/null 2>&1 || return 1
+    [[ ! -d "$HOME/.local/bin" ]] || export PATH="$HOME/.local/bin:$PATH"
+    [[ ! -d "$HOME/.claude/local/bin" ]] || export PATH="$HOME/.claude/local/bin:$PATH"
+    { command -v claude >/dev/null 2>&1 || [[ "$START_SH_AGENT_UPDATE_POLICY" != never ]]; } && claude_installed=true
+    { command -v codex >/dev/null 2>&1 || [[ "$START_SH_AGENT_UPDATE_POLICY" != never ]]; } && codex_installed=true
+    work=$(mktemp -d "${TMPDIR:-/tmp}/harnessctl-quota.XXXXXX") || return 1
+    for provider in "${QUOTA_PROVIDERS[@]}"; do
+        [[ -z "$only" || "$provider" == "$only" ]] || continue
+        ( quota_load "$provider" "$mode" "$work/$provider.json" ) &
+    done
+    wait
+    for provider in "${QUOTA_PROVIDERS[@]}"; do
+        [[ -s "$work/$provider.json" ]] || printf '{}\n' > "$work/$provider.json"
+    done
+    threshold=$START_SH_QUOTA_EXHAUSTED_PERCENT
+    QUOTA_DECISION=$(jq -nc \
+        --argjson now "$(date +%s)" \
+        --arg model "$START_SH_CLAUDE_MODEL" \
+        --argjson threshold "$threshold" \
+        --argjson grace "$((START_SH_QUOTA_RESET_GRACE_MINUTES * 60))" \
+        --argjson count_credits "$START_SH_QUOTA_COUNT_CREDITS" \
+        --arg prefer "$START_SH_AUTO_PREFER" \
+        --argjson margin "$START_SH_AUTO_MARGIN" \
+        --arg only "$only" \
+        --argjson installed "{\"claude\":$claude_installed,\"codex\":$codex_installed}" \
+        --slurpfile claude "$work/claude.json" \
+        --slurpfile codex "$work/codex.json" \
+        "$quota_evaluate_program" 2>/dev/null) || QUOTA_DECISION=""
+    rm -rf "$work"
+    [[ -n "$QUOTA_DECISION" ]] || return 1
+    QUOTA_CHOICE=$(jq -r '.choice // empty' <<< "$QUOTA_DECISION")
+    QUOTA_REASON=$(jq -r '.reason' <<< "$QUOTA_DECISION")
+    return 0
+}
+
+quota_summary() {
+    [[ -n "$QUOTA_DECISION" ]] || return 0
+    jq -r --arg only "${1:-}" "$quota_format_program" <<< "$QUOTA_DECISION"
+}
+
+# Pick the agent with more headroom. Returns 1 when usage is unknown so the
+# caller keeps the pre-quota behaviour. Exits 75 when every installed agent is
+# exhausted, unless --wait sleeps until the earliest reset.
+auto_select_agent() {
+    local available_at now delay
+    while true; do
+        quota_decide live || return 1
+        case "$QUOTA_REASON" in
+            quota-unavailable)
+                echo "Quota: usage unavailable for every agent; using the default selection."
+                return 1
+                ;;
+            all-exhausted)
+                available_at=$(jq -r '.available_at // empty' <<< "$QUOTA_DECISION")
+                echo "Quota: every agent is exhausted - $(quota_summary)" >&2
+                if ! $QUOTA_WAIT; then
+                    if [[ -n "$available_at" ]]; then
+                        printf 'Earliest reset: %s. Rerun with --wait to launch then, or name an agent to launch anyway.\n' \
+                            "$(date -d "@$available_at" '+%a %Y-%m-%d %H:%M %Z' 2>/dev/null || printf '%s' "$available_at")" >&2
+                    else
+                        echo "Name an agent to launch anyway." >&2
+                    fi
+                    exit 75
+                fi
+                now=$(date +%s)
+                if [[ -n "$available_at" ]] && (( available_at > now )); then
+                    delay=$((available_at - now + 60))
+                else
+                    delay=300
+                fi
+                printf 'Waiting %ss until %s for a quota reset (Ctrl-C to abort)...\n' "$delay" \
+                    "$(date -d "@$((now + delay))" '+%a %H:%M %Z' 2>/dev/null || printf 'later')"
+                sleep "$delay"
+                rm -f "$QUOTA_CACHE_DIR"/claude.json "$QUOTA_CACHE_DIR"/codex.json
+                continue
+                ;;
+        esac
+        AGENT=$QUOTA_CHOICE
+        case "$QUOTA_REASON" in
+            other-exhausted) printf 'Auto-selected %s (the other agent is exhausted): %s\n' "$AGENT" "$(quota_summary)" ;;
+            preference-within-margin) printf 'Auto-selected %s (preferred; within %s points): %s\n' "$AGENT" "$START_SH_AUTO_MARGIN" "$(quota_summary)" ;;
+            *) printf 'Auto-selected %s (more quota headroom): %s\n' "$AGENT" "$(quota_summary)" ;;
+        esac
+        return 0
+    done
+}
+
+# An explicitly chosen agent is never overridden, only warned about, and only
+# from data already on disk so an explicit launch stays fast.
+quota_warn_explicit() {
+    [[ "$START_SH_QUOTA" == on ]] || return 0
+    quota_decide passive "$AGENT" || return 0
+    if [[ "$(jq -r --arg a "$AGENT" '.providers[$a].state' <<< "$QUOTA_DECISION")" == exhausted ]]; then
+        printf 'Warning: %s; launching anyway as requested.\n' "$(quota_summary "$AGENT")" >&2
+    fi
+}
+
 inspect_file_trust() {
     local path=$1 owner mode group_digit other_digit
     FILE_TRUST_STATUS=pass
@@ -835,6 +1286,40 @@ require_valid_settings() {
         enforce|off) ;;
         *) echo "Error: START_SH_CAPACITY_POLICY must be enforce or off" >&2; exit 2 ;;
     esac
+    case "${START_SH_AGENT:-}" in
+        ''|claude|codex|auto) ;;
+        *) echo "Error: unsupported START_SH_AGENT '$START_SH_AGENT' (expected claude, codex, or auto)" >&2; exit 2 ;;
+    esac
+    case "$START_SH_AGENT_SELECTION" in
+        auto|prompt) ;;
+        *) echo "Error: START_SH_AGENT_SELECTION must be auto or prompt" >&2; exit 2 ;;
+    esac
+    case "$START_SH_QUOTA" in
+        on|off) ;;
+        *) echo "Error: START_SH_QUOTA must be on or off" >&2; exit 2 ;;
+    esac
+    case "$START_SH_QUOTA_COUNT_CREDITS" in
+        true|false) ;;
+        *) echo "Error: START_SH_QUOTA_COUNT_CREDITS must be true or false" >&2; exit 2 ;;
+    esac
+    case "$START_SH_AUTO_PREFER" in
+        claude|codex) ;;
+        *) echo "Error: START_SH_AUTO_PREFER must be claude or codex" >&2; exit 2 ;;
+    esac
+    for name in START_SH_QUOTA_EXHAUSTED_PERCENT START_SH_QUOTA_RESET_GRACE_MINUTES START_SH_QUOTA_TIMEOUT_SECONDS START_SH_QUOTA_CACHE_SECONDS START_SH_AUTO_MARGIN; do
+        if [[ ! "${!name}" =~ ^(0|[1-9][0-9]{0,5})$ ]]; then
+            echo "Error: $name must be a nonnegative integer below one million without leading zeros" >&2
+            exit 2
+        fi
+    done
+    if (( START_SH_QUOTA_EXHAUSTED_PERCENT < 1 || START_SH_QUOTA_EXHAUSTED_PERCENT > 100 )); then
+        echo "Error: START_SH_QUOTA_EXHAUSTED_PERCENT must be between 1 and 100" >&2
+        exit 2
+    fi
+    if (( START_SH_QUOTA_TIMEOUT_SECONDS < 1 || START_SH_QUOTA_TIMEOUT_SECONDS > 60 )); then
+        echo "Error: START_SH_QUOTA_TIMEOUT_SECONDS must be between 1 and 60" >&2
+        exit 2
+    fi
     # The agent owns the set of levels. This only keeps the value one inert
     # word, because the Codex value is interpolated into a TOML string.
     for name in START_SH_CLAUDE_EFFORT START_SH_CODEX_EFFORT; do
@@ -871,13 +1356,15 @@ run_status() {
     else
         context=bare
     fi
-    if [[ -n "${START_SH_AGENT:-}" ]]; then
-        case "$START_SH_AGENT" in
-            claude|codex) ;;
-            *) echo "Error: unsupported START_SH_AGENT '$START_SH_AGENT' (expected claude or codex)" >&2; return 2 ;;
-        esac
+    # Status never touches the network or spawns an agent: the quota view comes
+    # from the caches and session logs already on disk.
+    quota_decide passive || true
+    if [[ -n "${START_SH_AGENT:-}" && "$START_SH_AGENT" != auto ]]; then
         agent_value=$START_SH_AGENT
         agent_source=config
+    elif [[ -n "$QUOTA_CHOICE" ]] && [[ "${START_SH_AGENT:-}" == auto || "$START_SH_AGENT_SELECTION" == auto ]]; then
+        agent_value=$QUOTA_CHOICE
+        agent_source=auto
     elif [[ -t 0 ]]; then
         agent_value=""
         agent_source=interactive-prompt
@@ -910,7 +1397,7 @@ run_status() {
             "$(json_escape "$START_SH_PROFILE_PATH")" "$(json_escape "$SELF_PATH")" \
             "$(json_escape "$UPDATE_REPO_URL")" "$claude_installed" "$codex_installed"
         print_capacity_json
-        printf '}\n'
+        printf ',"quota":%s}\n' "${QUOTA_DECISION:-null}"
     else
         printf 'start status v%s\n' "$START_SH_VERSION"
         printf '%-23s %s\n' 'Profile' "$START_SH_PROFILE"
@@ -927,7 +1414,32 @@ run_status() {
         printf '%-23s claude=%s codex=%s\n' 'Installed agents' "$claude_installed" "$codex_installed"
         printf '%-23s claude=%d codex=%d total=%d%s\n' 'Running agents' "$INVENTORY_CLAUDE" "$INVENTORY_CODEX" "${#INVENTORY_PIDS[@]}" "$( $INVENTORY_COMPLETE || printf ' (incomplete)' )"
         printf '%-23s %s (%s; load %d/%d mCPU, %d MiB available)\n' 'N+1 launch capacity' "$CAPACITY_READY" "$CAPACITY_REASON" "$CAPACITY_CPU_LOAD_MILLICORES" "$CAPACITY_CPU_MILLICORES" "$((CAPACITY_MEMORY_AVAILABLE_BYTES / 1048576))"
+        if [[ -n "$QUOTA_DECISION" ]]; then
+            printf '%-23s %s\n' 'Quota (cached)' "$(quota_summary)"
+        else
+            printf '%-23s %s\n' 'Quota (cached)' "$QUOTA_REASON"
+        fi
     fi
+}
+
+run_quota() {
+    require_valid_settings
+    if ! quota_decide live; then
+        if $DOCTOR_JSON; then
+            printf '{"schema":"harnessctl-quota-v1","choice":null,"reason":"%s","providers":null}\n' "$QUOTA_REASON"
+        else
+            printf 'Quota: %s\n' "$QUOTA_REASON"
+        fi
+        return 0
+    fi
+    if $DOCTOR_JSON; then
+        printf '%s\n' "$QUOTA_DECISION"
+        return 0
+    fi
+    jq -r '.providers | to_entries[] | .key as $n | .value
+        | "\($n): \(.state)\(if .score != null then " (score \(.score), binding \(.binding))" else "" end)\(if .source then " from \(.source)" else "" end)",
+          (.windows[] | "  \(.name): \(.used_percent)% used\(if .reset_passed then " (window reset since the reading)" elif .resets_at then ", resets \(.resets_at | todate)" else "" end), score \(.score)\(if .exhausted then ", EXHAUSTED" else "" end)")' <<< "$QUOTA_DECISION"
+    printf 'Auto selection: %s (%s)\n' "${QUOTA_CHOICE:-none}" "$QUOTA_REASON"
 }
 
 run_doctor() {
@@ -1090,6 +1602,11 @@ run_doctor() {
 
 if $STATUS_ONLY; then
     run_status
+    exit $?
+fi
+
+if $QUOTA_ONLY; then
+    run_quota
     exit $?
 fi
 
@@ -1468,22 +1985,30 @@ prompt_for_agent() {
 }
 
 resolve_agent() {
-    if [[ -n "$AGENT" ]]; then
+    if [[ "$AGENT" == auto ]]; then
+        AGENT=""
+        auto_select_agent && return 0
+    elif [[ -n "$AGENT" ]]; then
         if ! validate_agent "$AGENT"; then
-            echo "Error: unsupported --agent '$AGENT' (expected claude or codex)" >&2
+            echo "Error: unsupported --agent '$AGENT' (expected claude, codex, or auto)" >&2
             exit 1
         fi
+        quota_warn_explicit
         return 0
-    fi
-
-    if [[ -n "${START_SH_AGENT:-}" ]]; then
+    elif [[ "${START_SH_AGENT:-}" == auto ]]; then
+        [[ -n "$RESUME_SESSION" ]] || { auto_select_agent && return 0; }
+    elif [[ -n "${START_SH_AGENT:-}" ]]; then
         if ! validate_agent "$START_SH_AGENT"; then
-            echo "Error: unsupported START_SH_AGENT '$START_SH_AGENT' (expected claude or codex)" >&2
+            echo "Error: unsupported START_SH_AGENT '$START_SH_AGENT' (expected claude, codex, or auto)" >&2
             exit 1
         fi
         AGENT="$START_SH_AGENT"
         echo "Agent: $AGENT (from START_SH_AGENT)"
+        quota_warn_explicit
         return 0
+    elif [[ "$START_SH_AGENT_SELECTION" == auto && -z "$RESUME_SESSION" ]]; then
+        # A resumed session belongs to one agent, so it is never auto-routed.
+        auto_select_agent && return 0
     fi
 
     if [[ -t 0 ]]; then

@@ -3,6 +3,28 @@
 User-visible changes are recorded here. Release archives under
 `releases/vVERSION/` remain the immutable record of exact shipped artifacts.
 
+## 1.8.0 - 2026-11-23
+
+- `start` with no agent now chooses between Claude and Codex from subscription
+  quota and launches the one with more usable headroom. Readings are
+  reset-aware: a reading taken before its window reset counts as 0% used, and
+  agents are scored by remaining quota minus the share of the window still to
+  run, so quota about to expire unused is spent first. Model-scoped Claude
+  limits apply only to the launch model.
+- Add `start auto`, `START_SH_AGENT=auto`, and `START_SH_AGENT_SELECTION`
+  (`prompt` restores the 1.7 prompt). If usage is unknown the previous prompt
+  or Claude default still applies.
+- A named agent is never overridden; it warns when that subscription is
+  exhausted. Resumed sessions are never auto-routed.
+- When every agent is exhausted, auto mode exits `75` naming the earliest
+  reset; `--wait` sleeps until it and launches.
+- Add `start quota [--json]` for the live reading and decision. `start status`
+  shows the cached view and adds the additive `quota` JSON field and
+  `agent_source: "auto"`.
+- Claude usage comes from the OAuth usage endpoint (token passed on curl's
+  stdin, never argv) or the usage-statusline cache; Codex usage from
+  `codex app-server` `account/rateLimits/read` or its session logs.
+
 ## 1.7.0 - 2026-11-01
 
 - Default `start claude` to `claude-opus-5-5` at `high` effort, replacing

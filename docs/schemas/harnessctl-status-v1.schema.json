@@ -21,45 +21,136 @@
     "installed"
   ],
   "properties": {
-    "schema": { "const": "harnessctl-status-v1" },
-    "version": { "type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$" },
-    "profile": { "enum": ["safe", "fleet", "compatibility"] },
-    "permission_mode": { "enum": ["default", "bypass"] },
-    "launcher_update_policy": { "enum": ["always", "daily", "never"] },
-    "agent_update_policy": { "enum": ["always", "daily", "missing-only", "never"] },
-    "agent": { "type": ["string", "null"], "enum": ["claude", "codex", null] },
-    "agent_source": { "enum": ["config", "interactive-prompt", "noninteractive-default"] },
-    "context": { "enum": ["bare", "tmux", "herdr"] },
-    "workdir": { "type": "string" },
-    "config_path": { "type": "string" },
-    "profile_path": { "type": "string" },
-    "launcher_path": { "type": "string" },
-    "update_url": { "type": "string" },
+    "schema": {
+      "const": "harnessctl-status-v1"
+    },
+    "version": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$"
+    },
+    "profile": {
+      "enum": [
+        "safe",
+        "fleet",
+        "compatibility"
+      ]
+    },
+    "permission_mode": {
+      "enum": [
+        "default",
+        "bypass"
+      ]
+    },
+    "launcher_update_policy": {
+      "enum": [
+        "always",
+        "daily",
+        "never"
+      ]
+    },
+    "agent_update_policy": {
+      "enum": [
+        "always",
+        "daily",
+        "missing-only",
+        "never"
+      ]
+    },
+    "agent": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "enum": [
+        "claude",
+        "codex",
+        null
+      ]
+    },
+    "agent_source": {
+      "enum": [
+        "config",
+        "interactive-prompt",
+        "noninteractive-default",
+        "auto"
+      ]
+    },
+    "context": {
+      "enum": [
+        "bare",
+        "tmux",
+        "herdr"
+      ]
+    },
+    "workdir": {
+      "type": "string"
+    },
+    "config_path": {
+      "type": "string"
+    },
+    "profile_path": {
+      "type": "string"
+    },
+    "launcher_path": {
+      "type": "string"
+    },
+    "update_url": {
+      "type": "string"
+    },
     "installed": {
       "type": "object",
-      "required": ["claude", "codex"],
+      "required": [
+        "claude",
+        "codex"
+      ],
       "properties": {
-        "claude": { "type": "boolean" },
-        "codex": { "type": "boolean" }
+        "claude": {
+          "type": "boolean"
+        },
+        "codex": {
+          "type": "boolean"
+        }
       },
       "additionalProperties": true
     },
     "host": {
       "type": "object",
-      "required": ["inventory", "capacity"],
+      "required": [
+        "inventory",
+        "capacity"
+      ],
       "properties": {
         "inventory": {
           "type": "object",
-          "required": ["complete", "counts", "agents"],
+          "required": [
+            "complete",
+            "counts",
+            "agents"
+          ],
           "properties": {
-            "complete": { "type": "boolean" },
+            "complete": {
+              "type": "boolean"
+            },
             "counts": {
               "type": "object",
-              "required": ["claude", "codex", "total"],
+              "required": [
+                "claude",
+                "codex",
+                "total"
+              ],
               "properties": {
-                "claude": { "type": "integer", "minimum": 0 },
-                "codex": { "type": "integer", "minimum": 0 },
-                "total": { "type": "integer", "minimum": 0 }
+                "claude": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "codex": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "total": {
+                  "type": "integer",
+                  "minimum": 0
+                }
               },
               "additionalProperties": true
             },
@@ -67,12 +158,28 @@
               "type": "array",
               "items": {
                 "type": "object",
-                "required": ["pid", "uid", "agent"],
+                "required": [
+                  "pid",
+                  "uid",
+                  "agent"
+                ],
                 "properties": {
-                  "pid": { "type": "integer", "minimum": 1 },
-                  "uid": { "type": "string" },
-                  "agent": { "enum": ["claude", "codex"] },
-                  "session_id": { "type": "string" }
+                  "pid": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "uid": {
+                    "type": "string"
+                  },
+                  "agent": {
+                    "enum": [
+                      "claude",
+                      "codex"
+                    ]
+                  },
+                  "session_id": {
+                    "type": "string"
+                  }
                 },
                 "additionalProperties": true
               }
@@ -82,18 +189,171 @@
         },
         "capacity": {
           "type": "object",
-          "required": ["ready", "reason", "cpu_millicores", "cpu_load_millicores", "memory_available_bytes"],
+          "required": [
+            "ready",
+            "reason",
+            "cpu_millicores",
+            "cpu_load_millicores",
+            "memory_available_bytes"
+          ],
           "properties": {
-            "ready": { "type": "boolean" },
-            "reason": { "enum": ["ready", "disabled", "cpu", "memory", "metrics-unavailable", "inventory-unavailable"] },
-            "cpu_millicores": { "type": "integer", "minimum": 0 },
-            "cpu_load_millicores": { "type": "integer", "minimum": 0 },
-            "memory_available_bytes": { "type": "integer", "minimum": 0 }
+            "ready": {
+              "type": "boolean"
+            },
+            "reason": {
+              "enum": [
+                "ready",
+                "disabled",
+                "cpu",
+                "memory",
+                "metrics-unavailable",
+                "inventory-unavailable"
+              ]
+            },
+            "cpu_millicores": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "cpu_load_millicores": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "memory_available_bytes": {
+              "type": "integer",
+              "minimum": 0
+            }
           },
           "additionalProperties": true
         }
       },
       "additionalProperties": true
+    },
+    "quota": {
+      "description": "Additive in 1.8.0. Cached (network-free) subscription quota view and the auto selection it implies; null when unavailable.",
+      "type": [
+        "object",
+        "null"
+      ],
+      "additionalProperties": true,
+      "properties": {
+        "schema": {
+          "const": "harnessctl-quota-v1"
+        },
+        "choice": {
+          "enum": [
+            "claude",
+            "codex",
+            null
+          ]
+        },
+        "reason": {
+          "enum": [
+            "headroom",
+            "preference-within-margin",
+            "other-exhausted",
+            "quota-unavailable",
+            "all-exhausted"
+          ]
+        },
+        "now": {
+          "type": "integer"
+        },
+        "available_at": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "providers": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "properties": {
+              "installed": {
+                "type": "boolean"
+              },
+              "source": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "age_seconds": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "state": {
+                "enum": [
+                  "available",
+                  "exhausted",
+                  "unknown"
+                ]
+              },
+              "credits": {
+                "type": "boolean"
+              },
+              "score": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "binding": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "available_at": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "windows": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "name": {
+                      "type": "string"
+                    },
+                    "used_percent": {
+                      "type": "number"
+                    },
+                    "reported_percent": {
+                      "type": "number"
+                    },
+                    "reset_passed": {
+                      "type": "boolean"
+                    },
+                    "resets_at": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    },
+                    "seconds_to_reset": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    },
+                    "score": {
+                      "type": "number"
+                    },
+                    "exhausted": {
+                      "type": "boolean"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "additionalProperties": true
