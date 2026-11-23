@@ -1,0 +1,6 @@
+format=harnessctl-artifacts-v1
+key_id=bootstrap-rsa-2026-10
+version=1.8.2
+artifact=start.sh 47618f82ea61f0a0c7850ff6f7c68f6f83985b2f19346adfa6968cdfb65aa7bf
+artifact=install.sh d1335067d14eb8073517e9a73c55865d6897d91b212e55594d9eab642af77173
+artifact=start.sh.version e7066ea517cbc9e563967997e5cf2e3a899250403dac6fbaa25bb6b1815d16ca
