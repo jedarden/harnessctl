@@ -70,7 +70,9 @@ directory, never the repository.
 
 Pushes to `main` are automatically submitted by the protected release sensor.
 Publish only through declarative-config's `harnessctl-release-sign`
-WorkflowTemplate in `iad-ci`. Do not add GitHub
+WorkflowTemplate (formerly on iad-ci, retired 2026-12-08; NEEDS-PORT to the
+ardenone-cluster `ci` lane, move-list row 27, tracked by `declarat-33d4f455` —
+until ported, releases are blocked, see `docs/operations/releasing.md`). Do not add GitHub
 Actions, configure client-side mirror pushes, mutate ArgoCD-managed resources,
 expose credentials, or sign production artifacts with a local private key.
 Follow `docs/operations/releasing.md`, verify Forgejo and GitHub convergence,

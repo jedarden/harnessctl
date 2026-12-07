@@ -1,5 +1,21 @@
 # Release operations
 
+> **CI host change (2026-12-07):** iad-ci, which ran the protected
+> `harnessctl-release-sign` sensor and WorkflowTemplate, is retired
+> (unschedulable since 2026-11-30, hard stop 2026-12-08 17:00 CT); nothing
+> should depend on it. Release CI moves to the Argo Workflows `ci` lane on
+> ardenone-cluster (namespace `ci`; templates under
+> `declarative-config/k8s/ardenone-cluster/ci/`; triggers via
+> `argo-events/ci-generic-sensor.yml` and the Forgejo webhook
+> `https://webhooks-ardenone-cluster.ardenone.com/ci-push`; read-only status
+> `kubectl --server=http://traefik-ardenone-cluster:8001 -n ci get workflows`).
+> Per `declarative-config/docs/spot-exit/ci-move-list.md` row 27, release
+> signing is **NEEDS-PORT on ardenone-cluster** (fresh signing key path off
+> rs-manager OpenBao), tracked by `declarat-33d4f455`. Until it is ported, a
+> push does **not** produce a signed release: report the release blocked on
+> that port. The iad-ci commands below are the pre-retirement procedure and
+> must not be used.
+
 Every non-release push to Forgejo `main` is submitted by
 `harnessctl-release-sign-sensor` to the protected `harnessctl-release-sign`
 WorkflowTemplate in `iad-ci`. The signer uses the
